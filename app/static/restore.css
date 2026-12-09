@@ -1,0 +1,176 @@
+/* 回刷包制备工位页面样式（在 styles.css 设计令牌之上扩展） */
+
+/* ---------- 顶部导航胶囊 ---------- */
+.badge-nav {
+  text-decoration: none;
+  cursor: pointer;
+  transition: background .15s, border-color .15s, transform .05s;
+  display: inline-flex;
+  align-items: center;
+}
+.badge-nav:hover { background: rgba(255, 255, 255, .24); transform: translateY(-1px); }
+.badge-nav.badge-active {
+  background: #ffffff;
+  color: #1746c2;
+  border-color: #ffffff;
+  font-weight: 700;
+}
+
+/* ---------- 双上传位 ---------- */
+.dual-upload-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+@media (max-width: 920px) {
+  .dual-upload-grid { grid-template-columns: 1fr; }
+}
+.role-panel {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-top-width: 4px;
+}
+.role-panel.role-backup { border-top-color: #0a8f5b; }
+.role-panel.role-trial { border-top-color: #d97706; }
+.role-head { display: flex; gap: 12px; align-items: flex-start; }
+.role-icon {
+  width: 42px; height: 42px; flex: none; border-radius: 10px;
+  display: grid; place-items: center; font-size: 20px;
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.role-backup .role-icon { background: var(--ok-soft); border-color: #b7e4d2; }
+.role-trial .role-icon { background: var(--warn-soft); border-color: #f0d9b0; }
+.role-head h3 { margin: 0 0 4px; font-size: 15.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.role-head p { margin: 0; font-size: 12.8px; color: var(--text-soft); }
+.role-tag {
+  font-family: var(--mono); font-size: 11px; font-weight: 700;
+  padding: 1px 8px; border-radius: 999px;
+  background: var(--primary-soft); color: var(--primary-dark);
+  border: 1px solid #c9d8ff;
+}
+.role-trial .role-tag { background: var(--warn-soft); color: var(--warn); border-color: #f0d9b0; }
+
+.rs-dropzone { min-height: 210px; padding: 22px 18px; }
+.role-backup .rs-dropzone.dragover { border-color: var(--ok); background: var(--ok-soft); }
+.role-trial .rs-dropzone.dragover { border-color: #d97706; background: var(--warn-soft); }
+.rs-dropzone .selected-file { width: 100%; }
+
+/* ---------- 操作行 ---------- */
+.action-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 380px);
+  gap: 18px;
+  align-items: stretch;
+  margin-top: 18px;
+}
+@media (max-width: 920px) {
+  .action-row { grid-template-columns: 1fr; }
+}
+.rs-sample-box { margin-top: 0; display: flex; flex-direction: column; justify-content: center; }
+.rs-sample-box .sample-actions .btn { flex: 0 1 auto; min-width: 0; }
+.submit-box {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.submit-box .btn-block { margin-top: 0; padding: 14px 18px; font-size: 15.5px; }
+.submit-hint { margin: 10px 2px 0; font-size: 12.5px; color: var(--text-mute); text-align: center; }
+.submit-hint.ready { color: var(--ok); font-weight: 600; }
+
+/* ---------- 块号冲突高亮 ---------- */
+.block-hit {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #fff;
+  border: 2px solid var(--err);
+  color: #8c1d1d;
+  font-size: 14px;
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+}
+.block-hit .block-num {
+  font-family: var(--mono); font-size: 26px; font-weight: 800;
+  background: var(--err); color: #fff; border-radius: 10px;
+  padding: 2px 14px; line-height: 1.3;
+}
+.block-hit .block-desc { flex: 1; min-width: 220px; }
+
+/* ---------- 结果 ---------- */
+.rs-summary-grid { margin-bottom: 16px; }
+.rs-summary-grid .summary-item.accent-restore {
+  border-color: #9fc3ff;
+  background: linear-gradient(180deg, #f3f7ff, #eef4ff);
+  box-shadow: 0 0 0 1px rgba(31, 94, 255, .08);
+}
+.rs-summary-grid .summary-item .v .big { font-size: 18px; }
+
+.download-hero {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 18px; flex-wrap: wrap;
+  border: 1.5px solid #b9cfff;
+  background: linear-gradient(120deg, #f2f7ff 0%, #e9f1ff 100%);
+  border-radius: var(--radius);
+  padding: 20px 22px;
+  margin-bottom: 18px;
+}
+.download-filename { font-family: var(--mono); font-size: 17px; font-weight: 800; color: var(--primary-dark); word-break: break-all; }
+.download-sub { margin-top: 4px; font-size: 13px; color: var(--text-soft); }
+.download-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.btn-lg { padding: 14px 26px; font-size: 16px; border-radius: 12px; }
+
+.rs-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+@media (max-width: 920px) {
+  .rs-detail-grid { grid-template-columns: 1fr; }
+}
+.rs-panel {
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface-2); padding: 14px 16px;
+}
+.rs-panel h3 { margin: 0 0 10px; font-size: 14px; color: var(--primary-dark); }
+.rs-note { margin: 10px 0 0; font-size: 12.3px; color: var(--text-mute); }
+.rs-note a { color: var(--primary); }
+
+.range-chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 150px; overflow: auto; }
+.range-chip {
+  font-family: var(--mono); font-size: 12px; font-weight: 700;
+  background: #e8efff; color: #1746c2;
+  border: 1px solid #c9d8ff; border-radius: 7px;
+  padding: 3px 9px;
+}
+.range-chip.more { background: #eef2f8; color: var(--text-soft); border-color: var(--border); }
+
+.chunk-stat-row { display: flex; gap: 10px; flex-wrap: wrap; }
+.chunk-stat {
+  flex: 1; min-width: 120px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: #fff; padding: 10px 12px; text-align: center;
+}
+.chunk-stat .num { font-family: var(--mono); font-size: 22px; font-weight: 800; line-height: 1.2; }
+.chunk-stat .lbl { font-size: 12px; color: var(--text-mute); margin-top: 2px; }
+.chunk-stat.cs-raw .num { color: #1746c2; }
+.chunk-stat.cs-fill .num { color: #6d28d9; }
+.chunk-stat.cs-dc .num { color: #51607a; }
+.chunk-stat.cs-blocks .num { color: var(--ok); }
+
+.curl-block {
+  margin: 10px 0 0; padding: 14px 16px;
+  background: #0f1d3d; color: #d7e4ff;
+  border-radius: 10px; font-family: var(--mono); font-size: 12.5px;
+  line-height: 1.65; overflow-x: auto; white-space: pre;
+}
+.curl-block .c-comment { color: #8fa6d8; }
+
+.footer-meta { font-family: var(--mono); font-size: 12px; }

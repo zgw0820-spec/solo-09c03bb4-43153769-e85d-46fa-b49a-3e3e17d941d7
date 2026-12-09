@@ -5,6 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Android sparse v1.0 分卷返修工具</title>
   <link rel="stylesheet" href="/static/styles.css" />
+  <style>
+    .badge-link { text-decoration: none; cursor: pointer; transition: background .15s, transform .05s; }
+    .badge-link:hover { background: rgba(255,255,255,.24); transform: translateY(-1px); }
+    .badge-link.badge-primary { background: #fff; color: #1746c2; border-color: #fff; font-weight: 700; }
+  </style>
 </head>
 <body>
   <header class="site-header">
@@ -22,6 +27,7 @@
         </div>
       </div>
       <div class="header-badges">
+        <a class="badge badge-link badge-primary" href="/">🛠 回刷包制备（双包比对）</a>
         <span class="badge">sparse magic 0xED26FF3A</span>
         <span class="badge">地址保持 · DONT_CARE 补齐</span>
         <span class="badge badge-ok" id="healthBadge">服务检测中…</span>

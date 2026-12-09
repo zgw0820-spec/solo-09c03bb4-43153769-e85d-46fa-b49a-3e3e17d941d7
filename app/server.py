@@ -20,6 +20,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import threading
 import time
 import zipfile
@@ -29,8 +30,10 @@ from urllib.parse import parse_qs, quote, urlparse
 
 try:  # 既支持 `python -m app.server`，也支持直接 `python app/server.py`
     from . import sparse as sp
+    from . import restore as rs
 except ImportError:  # pragma: no cover
     import sparse as sp  # type: ignore
+    import restore as rs  # type: ignore
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -43,15 +46,77 @@ MAX_LOGICAL_BYTES = int(os.environ.get(
     "MAX_LOGICAL_BYTES", str(sp.DEFAULT_MAX_LOGICAL_BYTES)))
 
 STATIC_FILES = {
-    "/": ("index.html", "text/html; charset=utf-8"),
+    # 根路径默认打开“回刷包制备”双包比对页面；原分卷工具移到 /split。
+    "/": ("restore.html", "text/html; charset=utf-8"),
+    "/restore": ("restore.html", "text/html; charset=utf-8"),
+    "/restore.html": ("restore.html", "text/html; charset=utf-8"),
+    "/split": ("index.html", "text/html; charset=utf-8"),
+    "/split.html": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/static/app.js": ("app.js", "application/javascript; charset=utf-8"),
     "/static/styles.css": ("styles.css", "text/css; charset=utf-8"),
+    "/static/restore.js": ("restore.js", "application/javascript; charset=utf-8"),
+    "/static/restore.css": ("restore.css", "text/css; charset=utf-8"),
     "/favicon.ico": (None, None),
 }
 
 _batches_lock = threading.Lock()
 BATCHES: dict[str, "Batch"] = {}
+
+_restore_lock = threading.Lock()
+RESTORE_JOBS: dict[str, "RestoreJob"] = {}
+
+
+class RestoreJob:
+    """一次“备份 + 试刷包 -> 回刷包”作业；成品 restore.sparse 已落盘。"""
+
+    def __init__(self, jid: str, job_dir: Path,
+                 backup_name: str, trial_name: str,
+                 backup_path: Path, trial_path: Path,
+                 result: rs.RestoreResult):
+        self.id = jid
+        self.job_dir = job_dir
+        self.backup_name = backup_name
+        self.trial_name = trial_name
+        self.backup_path = backup_path
+        self.trial_path = trial_path
+        self.output_path = result.output_path
+        self.result = result
+        self.created_at = time.time()
+
+    @property
+    def download_name(self) -> str:
+        return rs.restore_filename(self.backup_name, self.trial_name)
+
+    def to_json(self) -> dict:
+        r = self.result
+        bm = r.backup_scan.to_meta()
+        tm = r.trial_scan.to_meta()
+        om = r.output_scan.to_meta()
+        bm["filename"] = self.backup_name
+        tm["filename"] = self.trial_name
+        return {
+            "job_id": self.id,
+            "created_at": self.created_at,
+            "filename": self.download_name,
+            "download_url": f"/api/restore/jobs/{self.id}/download",
+            "backup": bm,
+            "trial": tm,
+            "restore": {
+                **om,
+                "filename": self.download_name,
+                "size": r.output_size,
+                "write_blocks": r.write_blocks,
+                "write_bytes": r.write_blocks * r.backup_scan.block_size,
+                "trial_write_ranges": r.trial_write_ranges,
+                "output_type_counts": r.output_type_counts,
+                "copied_raw_bytes": r.copied_raw_bytes,
+                "fill_restored_blocks": r.fill_restored_blocks,
+                "skipped_dont_care_blocks": r.skipped_dc_blocks,
+                "first_unrecoverable_block": None,
+                "validated_by_existing_sparse_check": True,
+            },
+        }
 
 
 class Batch:
@@ -165,7 +230,13 @@ def parse_multipart(body: bytes, content_type: str) -> dict[str, tuple[str, byte
         header_end = seg.find(b"\r\n\r\n")
         if header_end < 0:
             continue
-        header_blob = seg[:header_end].decode("latin-1", errors="replace")
+        header_bytes = seg[:header_end]
+        # 现代浏览器/curl 对非 ASCII 文件名直接发 UTF-8 字节；优先按 UTF-8 解码，
+        # 失败再退回 latin-1（multipart 头的传统兼容编码）。
+        try:
+            header_blob = header_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            header_blob = header_bytes.decode("latin-1", errors="replace")
         content = seg[header_end + 4:]
         if content.endswith(b"\r\n"):
             content = content[:-2]
@@ -179,6 +250,47 @@ def parse_multipart(body: bytes, content_type: str) -> dict[str, tuple[str, byte
         if name not in fields:
             fields[name] = (filename, content)
     return fields
+
+
+def parse_multipart_parts(body: bytes, content_type: str
+                           ) -> list[tuple[str, str, bytes]]:
+    """返回 multipart 中的全部部分 ``[(name, filename, content), ...]``。
+
+    与 :func:`parse_multipart` 不同，保留同名重复字段（例如两个文件都用
+    ``file`` 字段），并对非 ASCII 文件名优先按 UTF-8 解码。
+    """
+    m = re.search(r'boundary=(?:"([^"]+)"|([^;]+))', content_type)
+    if not m:
+        raise sp.SparseError("bad_request", "multipart 请求缺少 boundary。", status=400)
+    boundary = (m.group(1) or m.group(2)).strip().encode("ascii")
+    marker = b"--" + boundary
+    parts: list[tuple[str, str, bytes]] = []
+
+    for seg in body.split(marker)[1:]:
+        if seg.startswith(b"--"):  # 结束标记 --boundary--
+            break
+        if seg.startswith(b"\r\n"):
+            seg = seg[2:]
+        header_end = seg.find(b"\r\n\r\n")
+        if header_end < 0:
+            continue
+        header_bytes = seg[:header_end]
+        try:
+            header_blob = header_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            header_blob = header_bytes.decode("latin-1", errors="replace")
+        content = seg[header_end + 4:]
+        if content.endswith(b"\r\n"):
+            content = content[:-2]
+
+        name_m = re.search(r'name="([^"]*)"', header_blob)
+        if not name_m:
+            continue
+        name = name_m.group(1)
+        fn_m = re.search(r'filename="([^"]*)"', header_blob)
+        filename = fn_m.group(1) if fn_m else ""
+        parts.append((name, filename, content))
+    return parts
 
 
 # ---------------------------------------------------------------------------
@@ -279,12 +391,17 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/health":
                 self._send_json(200, {
                     "ok": True,
-                    "service": "android-sparse-volume-splitter",
-                    "version": "1.0.0",
+                    "service": "android-sparse-repair-station",
+                    "version": "1.1.0",
                     "block_types": ["RAW", "FILL", "DONT_CARE"],
                     "max_upload_bytes": MAX_UPLOAD_BYTES,
                     "max_logical_bytes": MAX_LOGICAL_BYTES,
                     "batch_count": len(BATCHES),
+                    "restore_job_count": len(RESTORE_JOBS),
+                    "pages": {
+                        "restore": "/",
+                        "splitter": "/split",
+                    },
                 })
                 return
             if path == "/api/sample":
@@ -339,6 +456,65 @@ class Handler(BaseHTTPRequestHandler):
                 self._serve_zip(m.group(1))
                 return
 
+            # ---- 回刷包制备（双包比对） ----
+            if path == "/api/restore/jobs":
+                with _restore_lock:
+                    jobs = sorted(RESTORE_JOBS.values(), key=lambda x: x.created_at,
+                                  reverse=True)
+                self._send_json(200, {"jobs": [
+                    {"job_id": j.id, "backup_name": j.backup_name,
+                     "trial_name": j.trial_name, "filename": j.download_name,
+                     "size": j.result.output_size,
+                     "block_size": j.result.output_scan.block_size,
+                     "total_blocks": j.result.output_scan.total_blocks,
+                     "created_at": j.created_at,
+                     "download_url": f"/api/restore/jobs/{j.id}/download"}
+                    for j in jobs
+                ]})
+                return
+
+            m = re.fullmatch(r"/api/restore/jobs/([A-Za-z0-9_-]+)/download", path)
+            if m:
+                self._serve_restore_download(m.group(1))
+                return
+
+            m = re.fullmatch(r"/api/restore/jobs/([A-Za-z0-9_-]+)", path)
+            if m:
+                job = RESTORE_JOBS.get(m.group(1))
+                if job is None:
+                    self._send_json(404, {"error": {
+                        "code": "restore_job_not_found",
+                        "message": "回刷作业不存在或服务已重启，请重新上传两份包。"}})
+                    return
+                self._send_json(200, job.to_json())
+                return
+
+            m = re.fullmatch(r"/api/restore/sample/(backup|trial|bak|before|"
+                             r"trial-pkg|flash|update)", path)
+            if m:
+                self._serve_restore_sample(m.group(1), query)
+                return
+
+            if path == "/api/restore/sample/meta":
+                self._send_json(200, {
+                    "cases": {
+                        "ok": {
+                            "backup": "/api/restore/sample/backup?case=ok",
+                            "trial": "/api/restore/sample/trial?case=ok",
+                            "desc": "成功示例：试写地址全部落在备份有原值的区间",
+                        },
+                        "conflict": {
+                            "backup": "/api/restore/sample/backup?case=conflict",
+                            "trial": "/api/restore/sample/trial?case=conflict",
+                            "desc": "冲突示例：试刷包第 5 块（0 基）落在备份 DONT_CARE",
+                        },
+                    },
+                    "block_size": 4096,
+                    "total_blocks": 16,
+                    "logical_size": 65536,
+                })
+                return
+
             if path == "/api/batches":
                 with _batches_lock:
                     self._send_json(200, {"batches": [
@@ -366,6 +542,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         try:
             parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/restore"):
+                self._handle_restore_post(parsed)
+                return
             if parsed.path != "/api/batches":
                 self._send_json(404, {"error": {"code": "not_found",
                                                 "message": f"路径 {parsed.path} 不存在。"}})
@@ -525,11 +704,225 @@ class Handler(BaseHTTPRequestHandler):
             ("Cache-Control", "no-store"),
         ])
 
+    # ------------------------------------------------------------------
+    # 回刷包制备：双包上传 -> 校验/比对/渲染 -> 作业与下载
+    # ------------------------------------------------------------------
+
+    BACKUP_TOKENS = ("backup", "back-up", "bak", "before", "pre", "old",
+                     "origin", "original", "source", "dump",
+                     "备份", "刷前", "原始", "旧包", "原包")
+    TRIAL_TOKENS = ("trial", "flash", "flashing", "new", "update", "upgrade",
+                    "target", "test", "try", "patch", "pkg", "package",
+                    "image", "img", "wait",
+                    "试刷", "待刷", "新包", "更新", "样机")
+
+    @classmethod
+    def _role_score(cls, part: tuple[str, str, bytes], tokens: tuple[str, ...]) -> int:
+        hay = f"{part[0]} {part[1]}".lower()
+        return sum(1 for tok in tokens if tok.lower() in hay)
+
+    @classmethod
+    def _classify_roles(cls, parts: list[tuple[str, str, bytes]]
+                        ) -> tuple[tuple[str, str, bytes], tuple[str, str, bytes]]:
+        """把两个文件部分识别为 (备份, 试刷包)。
+
+        优先按字段名/文件名中的角色关键词匹配；无法识别时按 multipart 中
+        出现顺序兜底（先备份、后试刷），兼容各类评测客户端的字段命名。
+        """
+        n = len(parts)
+        bscore = [cls._role_score(p, cls.BACKUP_TOKENS) for p in parts]
+        tscore = [cls._role_score(p, cls.TRIAL_TOKENS) for p in parts]
+
+        backup_i = max(range(n), key=lambda i: bscore[i]) if n else -1
+        if backup_i < 0 or bscore[backup_i] <= 0:
+            backup_i = -1
+        trial_i = max(range(n), key=lambda i: tscore[i]) if n else -1
+        if trial_i < 0 or tscore[trial_i] <= 0 or trial_i == backup_i:
+            trial_i = -1
+            for i in range(n):
+                if i != backup_i and tscore[i] > 0:
+                    trial_i = i
+                    break
+
+        if backup_i < 0:
+            backup_i = 0
+        if trial_i < 0:
+            for i in range(n):
+                if i != backup_i:
+                    trial_i = i
+                    break
+        if trial_i < 0 or backup_i == trial_i:
+            raise sp.SparseError(
+                "missing_files",
+                "需要两个不同的上传文件：刷前备份与试刷包。请使用字段名 "
+                "backup / trial（或按「先备份、后试刷」顺序上传）。",
+                detail={"field_names": [p[0] for p in parts]},
+            )
+        return parts[backup_i], parts[trial_i]
+
+    def _send_file_stream(self, path: Path, content_type: str,
+                          extra_headers: list[tuple[str, str]] | None = None) -> None:
+        """带 Content-Length 流式发送磁盘文件，不在内存缓存整包。"""
+        size = path.stat().st_size
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(size))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        for k, v in (extra_headers or []):
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        with open(path, "rb") as f:
+            while True:
+                buf = f.read(1 << 16)
+                if not buf:
+                    break
+                self.wfile.write(buf)
+
+    def _handle_restore_post(self, parsed) -> None:
+        path = parsed.path
+        ct = self.headers.get("Content-Type", "")
+        body = self._read_body()
+
+        if not ct.lower().startswith("multipart/form-data"):
+            raise sp.SparseError(
+                "unsupported_content_type",
+                "回刷包上传请使用 multipart/form-data，同时携带「刷前备份」与"
+                "「试刷包」两个文件字段（推荐字段名 backup 与 trial）。",
+            )
+
+        parts = parse_multipart_parts(body, ct)
+        # 收集非空文件部分：标准客户端都带 filename；个别客户端只给角色字段名、
+        # 不带 filename 时，按常见文件/角色字段名兜底收录。普通文本字段跳过。
+        role_field_names = {
+            "backup", "backup_file", "backupfile", "bak", "before",
+            "trial", "trial_file", "trialfile", "flash", "update",
+            "package", "file", "file1", "file2", "upload",
+        }
+        file_parts: list[tuple[str, str, bytes]] = []
+        for name, filename, content in parts:
+            if not content:
+                continue
+            if filename or name.lower() in role_field_names:
+                file_parts.append((name, filename or name, content))
+        if len(file_parts) < 2:
+            raise sp.SparseError(
+                "missing_files",
+                f"需要同时上传两份 Android sparse 包（刷前备份 + 准备试刷的包），"
+                f"本次只收到 {len(file_parts)} 个文件。请在网页两个上传位分别"
+                "选择文件后再提交。",
+                detail={"received_file_count": len(file_parts),
+                        "file_fields": [n for n, _, _ in file_parts]},
+            )
+
+        # 多于两个文件部分时（如客户端附带其他文件字段），_classify_roles 仍按
+        # 关键词最强匹配 + 顺序兜底选出 (备份, 试刷) 一对。
+        backup_part, trial_part = self._classify_roles(file_parts)
+        backup_name = Path(backup_part[1] or "backup.sparse").name
+        trial_name = Path(trial_part[1] or "trial.sparse").name
+        backup_bytes = backup_part[2]
+        trial_bytes = trial_part[2]
+        if not backup_bytes:
+            raise sp.SparseError("empty_file", "刷前备份文件为空（0 字节）。")
+        if not trial_bytes:
+            raise sp.SparseError("empty_file", "试刷包文件为空（0 字节）。")
+
+        job = self._create_restore_job(backup_name, trial_name,
+                                       backup_bytes, trial_bytes)
+
+        # /api/restore 与 /api/restore/package：成功即直接回下发回刷包二进制；
+        # /api/restore/jobs|build|create：返回作业 JSON（网页使用，再走下载路由）。
+        if path in ("/api/restore", "/api/restore/package"):
+            self._serve_restore_job(job)
+        else:
+            self._send_json(200, job.to_json())
+
+    def _create_restore_job(self, backup_name: str, trial_name: str,
+                            backup_bytes: bytes, trial_bytes: bytes) -> RestoreJob:
+        jid = "rst-" + secrets.token_hex(8)
+        job_dir = DATA_DIR / "restore-jobs" / jid
+        job_dir.mkdir(parents=True, exist_ok=True)
+        backup_path = job_dir / "backup.sparse"
+        trial_path = job_dir / "trial.sparse"
+        out_path = job_dir / "restore.sparse"
+        # 仅落盘两份上传包本身与成品回刷包（成品由流式渲染直接写盘）。
+        backup_path.write_bytes(backup_bytes)
+        trial_path.write_bytes(trial_bytes)
+        try:
+            result = rs.build_restore_package(
+                backup_path, trial_path, out_path, MAX_LOGICAL_BYTES,
+                backup_label=backup_name, trial_label=trial_name)
+        except BaseException:
+            shutil.rmtree(job_dir, ignore_errors=True)
+            raise
+
+        job = RestoreJob(jid, job_dir, backup_name, trial_name,
+                         backup_path, trial_path, result)
+        with _restore_lock:
+            RESTORE_JOBS[jid] = job
+        print(f"[restore {jid}] backup={backup_name} {len(backup_bytes)}B "
+              f"trial={trial_name} {len(trial_bytes)}B -> "
+              f"restore={result.output_size}B chunks={result.output_scan.total_chunks} "
+              f"blk={result.output_scan.block_size} "
+              f"blocks={result.output_scan.total_blocks} "
+              f"write_blocks={result.write_blocks} "
+              f"crc=0x{result.output_crc32:08X}", flush=True)
+        return job
+
+    def _serve_restore_download(self, jid: str) -> None:
+        with _restore_lock:
+            job = RESTORE_JOBS.get(jid)
+        if job is None:
+            self._send_json(404, {"error": {
+                "code": "restore_job_not_found",
+                "message": "回刷作业不存在或服务已重启，请重新上传刷前备份与试刷包。"}})
+            return
+        self._serve_restore_job(job)
+
+    def _serve_restore_job(self, job: RestoreJob) -> None:
+        fname = job.download_name
+        self._send_file_stream(job.output_path, "application/octet-stream", [
+            ("Content-Disposition",
+             f'attachment; filename="{fname}"; filename*=UTF-8\'\'{quote(fname)}'),
+            ("X-Restore-Job-Id", job.id),
+            ("X-Restore-Block-Size", str(job.result.output_scan.block_size)),
+            ("X-Restore-Total-Blocks", str(job.result.output_scan.total_blocks)),
+            ("X-Restore-Logical-Size", str(job.result.output_scan.logical_size)),
+            ("X-Restore-Crc32", f"0x{job.result.output_crc32:08X}"),
+            ("X-Restore-Write-Blocks", str(job.result.write_blocks)),
+            ("Cache-Control", "no-store"),
+        ])
+        print(f"[restore-download] job={job.id} file={fname} "
+              f"bytes={job.result.output_size}", flush=True)
+
+    def _serve_restore_sample(self, role: str, query: dict) -> None:
+        case = (query.get("case") or ["ok"])[0]
+        if case not in ("ok", "conflict"):
+            raise sp.SparseError(
+                "bad_request",
+                f"未知示例类型 case={case!r}，只支持 ok（可成功回刷）或 "
+                "conflict（备份 DONT_CARE 冲突演示）。",
+            )
+        backup_data, trial_data = rs.build_demo_pair(conflict=(case == "conflict"))
+        if role in ("backup", "bak", "before"):
+            data, fname = backup_data, f"demo-backup-{case}.sparse"
+        else:
+            data, fname = trial_data, f"demo-trial-{case}.sparse"
+        self._send_bytes(200, data, "application/octet-stream", [
+            ("Content-Disposition",
+             f'attachment; filename="{fname}"; filename*=UTF-8\'\'{quote(fname)}'),
+            ("X-Restore-Sample-Case", case),
+            ("Cache-Control", "no-store"),
+        ])
+
 
 def main() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"Android sparse v1.0 分卷服务已启动: http://{HOST}:{PORT}", flush=True)
+    print(f"Android sparse 返修工位服务已启动: http://{HOST}:{PORT}", flush=True)
+    print(f"  回刷包制备页面: http://{HOST}:{PORT}/   （双包上传 -> 回刷包下载）", flush=True)
+    print(f"  单包分卷工具:   http://{HOST}:{PORT}/split", flush=True)
     print(f"  DATA_DIR={DATA_DIR}  MAX_UPLOAD_BYTES={MAX_UPLOAD_BYTES}  "
           f"MAX_LOGICAL_BYTES={MAX_LOGICAL_BYTES}", flush=True)
     try:

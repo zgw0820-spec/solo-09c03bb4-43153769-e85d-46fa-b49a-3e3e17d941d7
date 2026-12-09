@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>回刷包制备 · Android sparse 双包比对返修工位</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/restore.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 12h4l2-7 4 14 2-7h6"/>
+          </svg>
+        </div>
+        <div>
+          <h1>回刷包制备工位</h1>
+          <p class="subtitle">刷前备份 × 试刷包 · Android sparse v1.0 · 只回写试刷地址的原字节 · DONT_CARE 冲突定位块号</p>
+        </div>
+      </div>
+      <div class="header-badges">
+        <a class="badge badge-nav badge-active" href="/" aria-current="page">🛠 回刷包制备</a>
+        <a class="badge badge-nav" href="/split">📦 单包分卷工具</a>
+        <span class="badge badge-ok" id="healthBadge">服务检测中…</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 第一步：上传两份包 -->
+    <section class="card" id="uploadCard">
+      <div class="card-head">
+        <h2><span class="step-no">1</span>上传刷前备份与准备试刷的包</h2>
+        <p class="card-desc">
+          两份都必须是现有 Android sparse v1.0（带头部 CRC32），且<strong>块大小与逻辑长度相同</strong>。
+          服务端逐块做结构与 CRC32 校验后比对地址；任一输入截断、结构有误或 CRC 失败都会报明原因，且不产生下载。
+        </p>
+      </div>
+
+      <div class="dual-upload-grid">
+        <!-- 备份 -->
+        <div class="role-panel role-backup">
+          <div class="role-head">
+            <span class="role-icon" aria-hidden="true">💾</span>
+            <div>
+              <h3>刷前备份 <span class="role-tag">backup</span></h3>
+              <p>样机刷写前的备份 sparse。回刷包在试写地址上写回这里记录的<strong>原字节</strong>；
+                 其中 <code>DONT_CARE</code> 区间没有原值。</p>
+            </div>
+          </div>
+          <div class="dropzone rs-dropzone" id="backupZone" tabindex="0" role="button"
+               aria-label="选择或拖入刷前备份 sparse 包">
+            <input type="file" id="backupInput" accept=".sparse,.img,.bin,application/octet-stream" hidden />
+            <div class="dz-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+                <path d="M17 21v-8H7v8M7 3v5h8"/>
+              </svg>
+            </div>
+            <p class="dz-title">点击选择备份包，或拖到此处</p>
+            <p class="dz-hint">字段名 <code>backup</code> · RAW/FILL/DONT_CARE · 需带正确 CRC32</p>
+            <div class="selected-file" id="backupSelected" hidden>
+              <span class="file-icon" aria-hidden="true">📦</span>
+              <div class="file-meta">
+                <span class="file-name" id="backupName"></span>
+                <span class="file-size" id="backupSize"></span>
+              </div>
+              <button type="button" class="link-btn" id="backupClear">移除</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 试刷包 -->
+        <div class="role-panel role-trial">
+          <div class="role-head">
+            <span class="role-icon" aria-hidden="true">⚡</span>
+            <div>
+              <h3>准备试刷的包 <span class="role-tag">trial</span></h3>
+              <p>将要在样机上试刷的 sparse。它的 <strong>RAW/FILL 块覆盖的地址</strong>决定回刷包的写入范围；
+                 其 <code>DONT_CARE</code> 地址不写、回刷包也跳过。</p>
+            </div>
+          </div>
+          <div class="dropzone rs-dropzone" id="trialZone" tabindex="0" role="button"
+               aria-label="选择或拖入试刷包 sparse">
+            <input type="file" id="trialInput" accept=".sparse,.img,.bin,application/octet-stream" hidden />
+            <div class="dz-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8z"/>
+              </svg>
+            </div>
+            <p class="dz-title">点击选择试刷包，或拖到此处</p>
+            <p class="dz-hint">字段名 <code>trial</code> · 块大小/逻辑长度须与备份一致</p>
+            <div class="selected-file" id="trialSelected" hidden>
+              <span class="file-icon" aria-hidden="true">📦</span>
+              <div class="file-meta">
+                <span class="file-name" id="trialName"></span>
+                <span class="file-size" id="trialSize"></span>
+              </div>
+              <button type="button" class="link-btn" id="trialClear">移除</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="action-row">
+        <div class="sample-box rs-sample-box">
+          <div class="sample-title">没有现成的两份包？</div>
+          <p class="sample-desc">页面内置一对 16 块示例（含全零 RAW、全零 FILL 与 DONT_CARE），可一键载入。</p>
+          <div class="sample-actions">
+            <button type="button" class="btn btn-secondary" id="loadOkSampleBtn">⚡ 载入成功示例对</button>
+            <button type="button" class="btn btn-ghost" id="loadConflictSampleBtn">⚠ 载入 DONT_CARE 冲突示例</button>
+          </div>
+        </div>
+        <div class="submit-box">
+          <button type="button" class="btn btn-primary btn-block" id="buildBtn" disabled>
+            <span class="btn-label">校验并生成回刷包</span>
+            <span class="btn-spinner" id="buildSpinner" hidden></span>
+          </button>
+          <p class="submit-hint" id="submitHint">请先分别选择刷前备份与试刷包。</p>
+        </div>
+      </div>
+
+      <div class="alert alert-error" id="errorBox" role="alert" hidden>
+        <div class="alert-icon" aria-hidden="true">⚠</div>
+        <div class="alert-body">
+          <div class="alert-title" id="errorTitle">无法生成回刷包</div>
+          <div class="alert-message" id="errorMessage"></div>
+          <div class="block-hit" id="blockHit" hidden></div>
+          <pre class="alert-detail" id="errorDetail" hidden></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- 第二步：结果与下载 -->
+    <section class="card" id="resultCard" hidden>
+      <div class="card-head">
+        <h2><span class="step-no">2</span>回刷包已生成，可下载到返修工位</h2>
+        <p class="card-desc">
+          回刷包是独立合法的 Android sparse v1.0 文件，块大小与逻辑长度和两份输入完全相同，
+          已通过现有 sparse 结构与 CRC32 校验；可直接交给烧录器/样机试刷流程。
+        </p>
+      </div>
+
+      <div class="summary-grid rs-summary-grid" id="summaryGrid"></div>
+
+      <div class="download-hero">
+        <div class="download-meta">
+          <div class="download-filename" id="dlFilename">restore.sparse</div>
+          <div class="download-sub" id="dlSub"></div>
+        </div>
+        <div class="download-actions">
+          <a class="btn btn-primary btn-lg" id="downloadLink" href="#" download="restore.sparse">⬇ 下载回刷包</a>
+          <button type="button" class="btn btn-secondary" id="redownloadBtn">重新下载</button>
+          <button type="button" class="btn btn-ghost" id="newJobBtn">＋ 处理新的两份包</button>
+        </div>
+      </div>
+
+      <div class="rs-detail-grid">
+        <div class="rs-panel">
+          <h3>试刷包写入地址区间（回刷包写入范围）</h3>
+          <div class="range-chips" id="rangeChips"></div>
+          <p class="rs-note" id="rangeNote"></p>
+        </div>
+        <div class="rs-panel">
+          <h3>回刷包块构成</h3>
+          <div class="chunk-stat-row" id="chunkStats"></div>
+          <p class="rs-note">
+            备份原值为全零的块同样以 RAW 零负载或 FILL(0x00000000) 显式写出，不会被省略；
+            试刷包 DONT_CARE 的地址在回刷包中一律为 DONT_CARE 跳过。
+          </p>
+        </div>
+      </div>
+
+      <p class="foot-note" id="verifyNote"></p>
+    </section>
+
+    <!-- 规则说明 -->
+    <section class="card info-card">
+      <div class="card-head">
+        <h2>回刷语义与校验规则</h2>
+      </div>
+      <div class="info-grid">
+        <div class="info-item">
+          <h3>只回写试刷地址</h3>
+          <p>按块号升序合并两份块序列：试刷包的 <code>RAW</code>/<code>FILL</code> 区间才产生写操作；
+             回刷包在相同块地址上写回备份原字节，其余地址全部用一个 <code>DONT_CARE</code> 块补齐跳过，
+             输出块序列仍从块 0 连续覆盖到 <code>total_blocks</code>。</p>
+        </div>
+        <div class="info-item">
+          <h3>原字节与全零块</h3>
+          <p>备份 <code>RAW</code> 的负载按地址区间流式原样拷贝（逐字节一致）；备份 <code>FILL</code>
+             用其 4 字节模式重新展开。即使某块原字节全零，也照常生成写块——不会把零值块误判为
+             可跳过的 DONT_CARE。</p>
+        </div>
+        <div class="info-item">
+          <h3>DONT_CARE 不可恢复</h3>
+          <p>备份的 DONT_CARE 块没有记录原值。若试刷包要写的任一块落在这类区间，作业立即失败，
+             并在错误中给出<strong>第一个无法恢复的块号</strong>（同时给出 0 基块号与 1 基工位编号），
+             本次不登记作业、不提供下载。</p>
+        </div>
+        <div class="info-item">
+          <h3>截断 / 结构 / CRC</h3>
+          <p>两份输入都按现有 sparse 校验逐项检查：头部与块头长度、魔数、版本、块大小、块类型、
+             total_sz、越界、截断、尾字节、块数合计，以及头部 CRC32（逻辑镜像口径，兼容字段清零整包口径）。
+             任一失败都返回中文原因与结构化明细。</p>
+        </div>
+        <div class="info-item">
+          <h3>低内存流式处理</h3>
+          <p>扫描与渲染均为磁盘流式 + 增量 CRC，不展开 512 MiB 逻辑镜像。两份输入磁盘上均不足 1 MiB、
+             逻辑长度 512 MiB 时，服务进程从上传到下载的峰值 RSS 增量远低于 64 MiB 上限。</p>
+        </div>
+        <div class="info-item">
+          <h3>独立可校验成品</h3>
+          <p>成品头部 <code>block_size</code>/<code>total_blocks</code> 与输入相同，<code>image_checksum</code>
+             按回刷包自身逻辑镜像重算回填；服务端生成后会再用同一套现有校验独立扫描一遍，
+             下载的文件可直接通过 <code>tests/verify_split.py</code> 使用的
+             <code>app.sparse.parse_sparse</code>。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 接口说明 -->
+    <section class="card info-card">
+      <div class="card-head">
+        <h2>工位脚本 / 评测对接（HTTP API）</h2>
+      </div>
+      <div class="info-grid">
+        <div class="info-item" style="grid-column: 1 / -1;">
+          <p>网页使用 <code>POST /api/restore/jobs</code>（multipart 字段 <code>backup</code>、<code>trial</code>），
+             成功返回作业 JSON，其中 <code>download_url</code> 指向回刷包；也可直接
+             <code>POST /api/restore</code> 一次性拿回回刷包二进制（失败时返回 JSON 错误）。
+             字段名无法识别时按表单顺序「先备份、后试刷」归类。</p>
+          <pre class="curl-block">curl -X POST http://工位主机:8000/api/restore/jobs \
+  -F "backup=@刷前备份.sparse" \
+  -F "trial=@试刷包.sparse"
+# 取返回 JSON 中的 download_url 下载：
+curl -OJ http://工位主机:8000/api/restore/jobs/rst-xxxxxxxx/download
+
+# 或一步直接拿包：
+curl -X POST http://工位主机:8000/api/restore \
+  -F "backup=@刷前备份.sparse" -F "trial=@试刷包.sparse" \
+  -o 回刷包.restore.sparse</pre>
+          <p class="rs-note">服务也保留原单包分卷工具：<a href="/split">/split</a> 与其全部 API 不变；
+             启动方式仍为 <code>docker compose up --build</code> 或 <code>python3 -m app.server</code>。</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <span>Android sparse v1.0 回刷包制备工位 · Python 标准库 · Docker Compose 启动</span>
+      <span class="footer-meta" id="footerMeta"></span>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/static/restore.js"></script>
+</body>
+</html>

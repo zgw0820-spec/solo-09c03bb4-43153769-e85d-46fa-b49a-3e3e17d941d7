@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Android sparse v1.0 分卷返修工具</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 7h16M4 12h16M4 17h10"/>
+            <rect x="17" y="14" width="4" height="6" rx="1"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Android sparse v1.0 分卷返修工具</h1>
+          <p class="subtitle">带头部 CRC32 的更新包 · RAW / FILL / DONT_CARE · 按烧录器单卷上限切分，逐卷下载与补发</p>
+        </div>
+      </div>
+      <div class="header-badges">
+        <span class="badge">sparse magic 0xED26FF3A</span>
+        <span class="badge">地址保持 · DONT_CARE 补齐</span>
+        <span class="badge badge-ok" id="healthBadge">服务检测中…</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 第一步：上传与上限 -->
+    <section class="card" id="uploadCard">
+      <div class="card-head">
+        <h2><span class="step-no">1</span>上传更新包并填写单卷字节上限</h2>
+        <p class="card-desc">服务端会先完整解析、校验头部 CRC32，再规划分卷；任何一项不通过都会整批拒绝且不提供下载。</p>
+      </div>
+
+      <div class="upload-grid">
+        <div class="dropzone" id="dropzone" tabindex="0" role="button"
+             aria-label="选择或拖入 sparse 更新包">
+          <input type="file" id="fileInput" accept=".sparse,.img,.bin,application/octet-stream" hidden />
+          <div class="dz-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 16V4m0 0L7 9m5-5l5 5"/>
+              <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+            </svg>
+          </div>
+          <p class="dz-title">点击选择文件，或将 <strong>.sparse / .img</strong> 包拖到此处</p>
+          <p class="dz-hint">仅接受 Android sparse v1.0，块类型限 RAW、FILL、DONT_CARE；建议上传带正确 image_checksum 的包</p>
+          <div class="selected-file" id="selectedFile" hidden>
+            <span class="file-icon" aria-hidden="true">📦</span>
+            <div class="file-meta">
+              <span class="file-name" id="selectedName"></span>
+              <span class="file-size" id="selectedSize"></span>
+            </div>
+            <button type="button" class="link-btn" id="clearFile">移除</button>
+          </div>
+        </div>
+
+        <div class="limit-panel">
+          <label class="field-label" for="limitInput">单卷字节上限（烧录器单次传输上限）</label>
+          <div class="limit-input-wrap">
+            <input type="number" id="limitInput" min="1" step="1" inputmode="numeric"
+                   placeholder="例如 65536" autocomplete="off" />
+            <span class="limit-unit">字节</span>
+          </div>
+          <p class="limit-hint" id="limitHint">输入纯字节数；也支持 64K / 1M 这类写法（接口兼容）。</p>
+          <div class="preset-row" id="presetRow">
+            <button type="button" class="chip" data-limit="4096">4 KiB</button>
+            <button type="button" class="chip" data-limit="65536">64 KiB</button>
+            <button type="button" class="chip" data-limit="262144">256 KiB</button>
+            <button type="button" class="chip" data-limit="1048576">1 MiB</button>
+            <button type="button" class="chip" data-limit="4194304">4 MiB</button>
+          </div>
+
+          <button type="button" class="btn btn-primary btn-block" id="analyzeBtn" disabled>
+            <span class="btn-label">上传并分卷</span>
+            <span class="btn-spinner" id="analyzeSpinner" hidden></span>
+          </button>
+
+          <div class="sample-box">
+            <div class="sample-title">没有现成的包？</div>
+            <p class="sample-desc">页面内置一份覆盖三种块类型、带正确 CRC32 的样包（7 个 4096 块，约 8.1 KiB），可直接试分卷。</p>
+            <div class="sample-actions">
+              <a class="btn btn-ghost" href="/api/sample" download="sample-android-sparse-v1.sparse">⬇ 下载样包</a>
+              <button type="button" class="btn btn-secondary" id="trySampleBtn">⚡ 用样包试分卷（上限 5000 B）</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="alert alert-error" id="errorBox" role="alert" hidden>
+        <div class="alert-icon" aria-hidden="true">⚠</div>
+        <div class="alert-body">
+          <div class="alert-title" id="errorTitle">分卷失败</div>
+          <div class="alert-message" id="errorMessage"></div>
+          <pre class="alert-detail" id="errorDetail" hidden></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- 第二步：分卷结果 -->
+    <section class="card" id="resultCard" hidden>
+      <div class="card-head">
+        <h2><span class="step-no">2</span>分卷结果与逐卷下载</h2>
+        <p class="card-desc">每一卷都是独立合法的 sparse v1.0 文件，逻辑长度与原包一致；每个原始块只归入一卷，块地址与字节保持不变，其他位置以 DONT_CARE 跳过。</p>
+      </div>
+
+      <div class="summary-grid" id="summaryGrid"></div>
+
+      <div class="result-toolbar">
+        <div class="result-title">
+          卷列表 <span class="count-pill" id="volumeCount">0</span>
+        </div>
+        <div class="result-actions">
+          <a class="btn btn-secondary" id="downloadAllBtn" href="#" download="volumes.zip">⬇ 下载全部（ZIP）</a>
+          <button type="button" class="btn btn-ghost" id="newBatchBtn">＋ 处理新包</button>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="volume-table">
+          <thead>
+            <tr>
+              <th class="col-idx">卷</th>
+              <th class="col-name">文件名</th>
+              <th class="col-size">完整文件大小</th>
+              <th class="col-bar">占上限</th>
+              <th class="col-range">保留的原始块地址</th>
+              <th class="col-chunks">块数</th>
+              <th class="col-actions">下载 / 重下</th>
+            </tr>
+          </thead>
+          <tbody id="volumeTbody"></tbody>
+        </table>
+      </div>
+
+      <p class="foot-note" id="storageNote"></p>
+    </section>
+
+    <!-- 规则说明 -->
+    <section class="card info-card">
+      <div class="card-head">
+        <h2>分卷与校验规则</h2>
+      </div>
+      <div class="info-grid">
+        <div class="info-item">
+          <h3>CRC32 校验</h3>
+          <p>读取 sparse 头 <code>image_checksum</code>，对解稀疏后的完整逻辑镜像计算标准 CRC32（DONT_CARE 按 0、FILL 按 4 字节模式展开）。魔数、版本、头长、块大小、块类型、块长、总数与末尾字节全部校验；任一不符即报明原因并整批拒绝。</p>
+        </div>
+        <div class="info-item">
+          <h3>保地址切分</h3>
+          <p>原始块按顺序连续分组，每组一卷。卷内先放地址对齐所需的 DONT_CARE 补齐块，再原样写入本组 RAW/FILL/DONT_CARE 块，卷尾同样补齐到原包 <code>total_blocks</code>。因此每卷头部逻辑长度等于原包，数据块落在原地址。</p>
+        </div>
+        <div class="info-item">
+          <h3>上限与落盘约束</h3>
+          <p>规划保证每卷完整字节数 ≤ 填入上限；上限小到连单个块（含卷头与对齐头）都放不下时返回 <code>limit_too_small</code> 并给出最小可行上限。服务端只保存上传包本身，卷文件按需渲染下发、不落盘，本批额外落盘字节数为 0，同样满足上限约束。</p>
+        </div>
+        <div class="info-item">
+          <h3>断线补发</h3>
+          <p>每卷提供独立下载地址，可反复下载，重复下载得到字节完全一致的同一卷；掉线后只需在列表中对对应卷点击“重新下载”补发即可，无需重新上传整包。</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <span>Android sparse v1.0 分卷返修工具 · 标准库实现 · Docker Compose 启动</span>
+      <span class="footer-meta" id="footerMeta"></span>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

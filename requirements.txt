@@ -1,0 +1,4 @@
+# 本应用仅使用 Python 3.11+ 标准库（http.server / struct / zlib / zipfile /
+# json / threading / pathlib 等），没有任何第三方依赖。
+# 本地运行：python3 -m app.server
+# Docker 构建也不会执行 pip install。

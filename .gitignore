@@ -1,0 +1,16 @@
+# 运行期数据（上传包落盘目录）
+/data/
+/data
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# 本地验证产物
+/tmp_verify/
+*.log
